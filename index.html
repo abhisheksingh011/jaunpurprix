@@ -727,6 +727,9 @@ function frame(ts){
 /* ---------- Sound */
 let ac=null,A=null,song=null,ph={};
 const MODES=['All sound','No music','Muted'];
+// browsers sometimes suspend sound (a call, another tab, a speech voice): bring it straight back, or on the next touch
+function wake(){if(ac&&ac.state!=='running'&&ac.state!=='closed'&&!document.hidden&&R&&R.state==='run')ac.resume().catch(()=>{})}
+for(const n of['pointerdown','keydown','touchend'])addEventListener(n,wake,{capture:true,passive:true});
 function audioOn(){
   try{
     if(!ac){
@@ -735,7 +738,9 @@ function audioOn(){
       const lim=ac.createDynamicsCompressor();lim.threshold.value=-14;lim.ratio.value=8;lim.connect(ac.destination);
       const out=G(.9,lim),nb=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate),nd=nb.getChannelData(0);for(let i=0;i<nd.length;i++)nd[i]=Math.random()*2-1;
       const N=to=>{const n=ac.createBufferSource();n.buffer=nb;n.loop=true;n.connect(to);n.start();return n};
-      A={out,nb,G,F,O,mus:G(0,out)};
+      const ml=ac.createDynamicsCompressor();ml.threshold.value=-14;ml.ratio.value=8;ml.connect(ac.destination);
+      A={out,nb,G,F,O,mus:G(0,ml)};
+      ac.onstatechange=wake;
       // your engine: two detuned voices with a chug, pitched so a phone speaker can play it
       A.eg=G(0,out);A.ef=F('lowpass',1100,1.2,A.eg);const ch=G(.75,A.ef);A.o1=O('sawtooth',90,ch);A.o2=O('square',91,G(.45,ch));A.lfo=O('sine',14,A.ld=G(.25,ch.gain));
       A.rg=G(0,out);A.ro=O('sawtooth',120,F('bandpass',620,.8,A.rg)); // nearest rival
@@ -758,12 +763,12 @@ function engine(v,n){ // v=0 silences everything
   set(A.sk.gain,m.slip>60&&m.sp>150?Math.min(.16,(m.slip-60)/600):0,.03);set(A.dt.gain,m.off&&m.sp>60?.3:0,.05);
   set(A.bo.gain,n?.2:0,.08);set(A.bf.frequency,n?1700:700,.3);
   set(A.cr.gain,R.t[m.i].br?.004:.028,.5);
-  set(A.mus.gain,sm===0&&!R.fin?(R.clock<(R.duck||0)?.12:.5):0,R.clock<(R.duck||0)?.05:.3);
+  set(A.mus.gain,sm===0?(R.clock<(R.duck??-9)?.3:R.fin?.36:.48):0,.12); // dips a little under speech, never drops out
   // horns from traffic and rivals nearby, and a train at the Junction
   const t=R.clock;if(t>1&&t>(R.nh||0)){for(const o of R.traf)if(o.x!=null&&hyp(o.x-m.x,o.y-m.y)<330){horn(1+(o.f|0)%2,.07);R.nh=t+2.5+Math.random()*2.5;break}if(t>(R.nh||0)&&nd<140&&Math.random()<.004){horn(3,.06);R.nh=t+4}}
   const st=MARKS.find(a=>a.n==='Jaunpur Junction');if(st&&t>(R.tr||0)&&hyp(st.x-m.x,st.y-m.y)<1250){R.tr=t+25;train()}
   if(t>(R.mo||6))for(const o of R.cows)if(o.x!=null&&hyp(o.x-m.x,o.y-m.y)<420&&Math.random()<.02){moo();R.mo=t+9;break}
-  if(sm===0&&!R.fin)music();
+  if(sm===0)music();
 }
 function tone(f,d,ty,v,when=0,to,f2){if(!ac||!A||!sound)return;const o=ac.createOscillator(),g=ac.createGain(),t=(when||ac.currentTime);o.type=ty;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d*.8);g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(v,t+.008);g.gain.setValueAtTime(v,t+Math.max(.01,d*.45));g.gain.exponentialRampToValueAtTime(.0005,t+d);o.connect(g).connect(to||A.out);o.start(t);o.stop(t+d+.02)}
 function hiss(d,f,q,v,when=0,to){if(!ac||!A||!sound)return;const n=ac.createBufferSource(),b=ac.createBiquadFilter(),g=ac.createGain(),t=when||ac.currentTime;n.buffer=A.nb;b.type='bandpass';b.frequency.value=f;b.Q.value=q;g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.0005,t+d);n.connect(b).connect(g).connect(to||A.out);n.start(t,Math.random());n.stop(t+d+.02)}
@@ -789,12 +794,12 @@ let clips=[],voice=null;
 function findVoice(){try{const v=speechSynthesis.getVoices();voice=v.find(x=>/^bho/i.test(x.lang))||v.find(x=>/^hi/i.test(x.lang)&&x.localService)||null}catch(e){}}
 try{findVoice();speechSynthesis.onvoiceschanged=findVoice}catch(e){}
 function loadClips(){if(!ac||clips.length)return;clips=CLIP.map(()=>null);CLIP.forEach((c,i)=>{const b=Uint8Array.from(atob(c),x=>x.charCodeAt(0)).buffer;ac.decodeAudioData(b,d=>{clips[i]=d},()=>{})});try{if(voice){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(e){}}
-function scold(o,f){if(R.clock<(R.sq||0))return; // one person speaks at a time
-  const k=nextLine(),d=k===4?3.4:2.6;o.line=LINES[k];o.say=d;R.sq=R.clock+d+.2;if(!ac||!A||!sound)return;R.duck=R.clock+d-.3;
+function scold(o,f){if(R.fin||R.clock<(R.sq||0))return; // one person speaks at a time
+  const k=nextLine(),d=k===4?3.4:2.6;o.line=LINES[k];o.say=d;R.sq=R.clock+d+.2;if(!ac||!A||!sound)return;R.duck=R.clock+Math.min(1.6,d-.6);
   const clip=()=>{const b=clips[f*5+k];if(!b)return;const n=ac.createBufferSource(),g=ac.createGain();n.buffer=b;n.playbackRate.value=.94+Math.random()*.14;g.gain.value=1.5;n.connect(g).connect(A.out);n.start()};
-  if(voice)try{let ok=0;const u=new SpeechSynthesisUtterance(LINES[k][0]);u.voice=voice;u.lang=voice.lang;u.rate=1.12;u.pitch=f?1.35:.85+Math.random()*.2;u.volume=1;u.onstart=()=>ok=1;speechSynthesis.cancel();speechSynthesis.speak(u);setTimeout(()=>{if(!ok&&R){speechSynthesis.cancel();clip()}},450);return}catch(e){}
+  if(voice)try{let ok=0;const u=new SpeechSynthesisUtterance(LINES[k][0]);u.voice=voice;u.lang=voice.lang;u.rate=1.12;u.pitch=f?1.35:.85+Math.random()*.2;u.volume=1;u.onstart=()=>ok=1;u.onend=u.onerror=wake;speechSynthesis.cancel();speechSynthesis.speak(u);setTimeout(()=>{if(!ok&&R){speechSynthesis.cancel();clip()}},450);return}catch(e){}
   clip()}
-function bellow(){if(!ac||!A||!sound)return;const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),v=ac.createOscillator(),vg=ac.createGain(),g=ac.createGain(),f=ac.createBiquadFilter(),f2=ac.createBiquadFilter(),m=ac.createGain();R.duck=R.clock+1.8;
+function bellow(){if(!ac||!A||!sound)return;const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),v=ac.createOscillator(),vg=ac.createGain(),g=ac.createGain(),f=ac.createBiquadFilter(),f2=ac.createBiquadFilter(),m=ac.createGain();R.duck=R.clock+1.1;
   o.type='sawtooth';o2.type='square';for(const[q,k]of[[o,1],[o2,1.5]]){q.frequency.setValueAtTime(150*k,t);q.frequency.linearRampToValueAtTime(265*k,t+.22);q.frequency.linearRampToValueAtTime(290*k,t+.75);q.frequency.exponentialRampToValueAtTime(140*k,t+1.75)}
   v.frequency.value=7.5;vg.gain.value=13;v.connect(vg);vg.connect(o.frequency);vg.connect(o2.frequency);
   f.type='bandpass';f.Q.value=2.2;f.frequency.setValueAtTime(320,t);f.frequency.linearRampToValueAtTime(980,t+.4);f.frequency.linearRampToValueAtTime(520,t+1.7);f2.type='peaking';f2.frequency.value=1500;f2.gain.value=9;
@@ -807,8 +812,8 @@ function cheer(){if(!ac)return;const t=ac.currentTime;for(let i=0;i<46;i++)hiss(
 const TUNE=[0,,4,,7,,9,7,4,,7,4,2,,0,,2,,4,,7,9,12,,9,7,4,2,0,,,, 12,,9,12,14,,12,9,7,,9,7,4,,2,,4,7,9,,7,4,2,,4,2,0,-3,0,,,,],DHA='D.nkD.dnD.nkdDdn';
 function music(){
   if(!song)song={n:0,t:ac.currentTime+.08};if(song.t<ac.currentTime-.3)song.t=ac.currentTime+.05;
-  const last=R.me.prog>=(R.laps-1)*R.N,q=60/(last?138:120)/4;
-  while(song.t<ac.currentTime+.14){const n=song.n++,t=song.t,c=DHA[n%16],to=A.mus;song.t+=q;
+  const last=!R.fin&&R.me.prog>=(R.laps-1)*R.N,q=60/(last?138:120)/4;
+  while(song.t<ac.currentTime+.4){const n=song.n++,t=song.t,c=DHA[n%16],to=A.mus;song.t+=q;
     if(c==='D'){tone(260,.18,'triangle',.42,t,to,130);hiss(.04,1500,1,.6,t,to)}else if(c==='d')tone(330,.11,'triangle',.3,t,to,210);
     if(c==='n'||c==='D')tone(640,.08,'triangle',.42,t+.004,to,500);if(c==='k')hiss(.05,2600,2,.7,t,to);
     if(n%4===2)hiss(.035,6500,2.5,.22,t,to);
